@@ -155,6 +155,11 @@ button:active{transform:translateY(1px)}
 .bigstars{font-size:2.6rem;letter-spacing:.1em;line-height:1;text-align:center}
 .bigstars .on{color:var(--gold);text-shadow:0 0 18px rgba(255,211,79,.7)}
 .bigstars .off{color:rgba(169,156,214,.25)}
+.bigstars span{display:inline-block}
+#clearStars .on{animation:starPop .55s cubic-bezier(.3,1.7,.5,1) both}
+#clearStars .on:nth-child(1){animation-delay:.42s}#clearStars .on:nth-child(2){animation-delay:.68s}#clearStars .on:nth-child(3){animation-delay:.94s}
+@keyframes starPop{0%{transform:scale(0) rotate(-40deg);opacity:0}60%{transform:scale(1.35) rotate(8deg);opacity:1}100%{transform:scale(1) rotate(0)}}
+@media (prefers-reduced-motion:reduce){#clearStars .on{animation:none}}
 
 /* ---------- shop ---------- */
 .tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
@@ -1935,7 +1940,7 @@ if(typeof module!=='undefined') module.exports=PHYS;
 
 /* ---------- sound: everything is synthesized, no audio files ---------- */
 const Sfx=(()=>{
-  let ac=null, master=null, sfxBus=null, noiseBuf=null, timer=null;
+  let ac=null, master=null, sfxBus=null, space=null, noiseBuf=null, timer=null, combo=0, comboT=0;
   /* two volumes 0..100 from the settings sliders (0 = off). The last level above 0 is kept,
      so the on/off switches and the in-game chips bring back the level the player had chosen. */
   const VOL_KEY='gravityDuel.audio.v1', vol={music:80,sfx:100,musicLast:80,sfxLast:100};
@@ -1960,6 +1965,10 @@ const Sfx=(()=>{
     try{
       ac=new (window.AudioContext||window.webkitAudioContext)(); master=ac.createGain(); master.gain.value=.5; master.connect(ac.destination);
       sfxBus=ac.createGain(); sfxBus.gain.value=sfxGain(); sfxBus.connect(master);
+      // a short echo for chimes: delay with feedback, darkened, mixed back into the effects bus
+      try{ space=ac.createGain(); const d=ac.createDelay(1), fb=ac.createGain(), lp=ac.createBiquadFilter(), wet=ac.createGain();
+        d.delayTime.value=.16; fb.gain.value=.32; lp.type='lowpass'; lp.frequency.value=3800; wet.gain.value=.38;
+        space.connect(d); d.connect(lp); lp.connect(fb); fb.connect(d); lp.connect(wet); wet.connect(sfxBus) }catch(e){ space=null }
     }catch(e){ ac=null; return }
     applyMusic();
     if(!timer) timer=setInterval(()=>{ schedule(); updateHum() },40);
@@ -1972,6 +1981,16 @@ const Sfx=(()=>{
     o.type=type||'sine'; o.frequency.setValueAtTime(f0,t); o.frequency.exponentialRampToValueAtTime(Math.max(20,f1),t+dur);
     g.gain.setValueAtTime(.0001,t); g.gain.exponentialRampToValueAtTime(v||.3,t+.012); g.gain.exponentialRampToValueAtTime(.0001,t+dur);
     o.connect(g); g.connect(sfxBus); o.start(t); o.stop(t+dur+.05);
+  }
+  /* a bell-like chime: a few partials that ring out, part of it sent into the echo */
+  function ping(f,dur,v,delay,wet){
+    if(!ac||!vol.sfx) return;
+    const t=ac.currentTime+(delay||0);
+    [[1,1,1],[2.0,.42,.6],[3.01,.2,.38],[4.18,.09,.24]].forEach(([m,a,d])=>{
+      const o=ac.createOscillator(), g=ac.createGain(); o.type='sine'; o.frequency.setValueAtTime(f*m,t);
+      g.gain.setValueAtTime(.0001,t); g.gain.exponentialRampToValueAtTime(v*a,t+.006); g.gain.exponentialRampToValueAtTime(.0001,t+dur*d);
+      o.connect(g); g.connect(sfxBus); if(space&&wet) { const w=ac.createGain(); w.gain.value=wet; g.connect(w); w.connect(space) }
+      o.start(t); o.stop(t+dur*d+.05) });
   }
   function noise(dur,f0,f1,v,q,delay){
     if(!ac||!vol.sfx) return;
@@ -2410,7 +2429,14 @@ const Sfx=(()=>{
     setVolume, volume:k=>vol[k]|0,
     get musicOn(){ return vol.music>0 }, get muted(){ return !vol.sfx },
     tick(p){ tone(320+p*900,320+p*900,.035,'triangle',.06) },
-    select(){ tone(700,900,.06,'triangle',.08) },
+    select(){ tone(520,900,.05,'sine',.1); tone(1400,1400,.035,'triangle',.025,.01) },
+    /* tapping Play / starting a level or duel: a whoosh that lifts into a bright chord */
+    start(){ combo=0; noise(.42,350,2600,.12,.7); tone(196,392,.32,'triangle',.1);
+      ping(523,.9,.1,.14,.5); ping(784,.9,.09,.2,.5); ping(1047,1.1,.08,.26,.6) },
+    /* the level is cleared: a short rising fanfare with a soft bass, then the stars ring in (star(i)) */
+    clear(st){ noise(.6,500,5000,.14,.6); tone(65,65,.9,'sine',.35);
+      [392,523,659,784].forEach((f,i)=>{ tone(f,f,.22,'triangle',.11,i*.07); ping(f*2,.5,.04,i*.07,.4) });
+      if(st>=3) [1047,1319,1568].forEach(f=>ping(f,1.6,.05,.34,.7)) },
     launch(p){ noise(.35,500,3200,.18+.25*p,.8); tone(170,55,.28,'sine',.4) },
     split(){ tone(900,1400,.1,'square',.08); tone(1200,1800,.12,'square',.06,.05); noise(.15,4000,2000,.15,2) },
     boost(){ noise(.45,300,2500,.35,.6); tone(90,220,.35,'sawtooth',.12) },
@@ -2418,11 +2444,15 @@ const Sfx=(()=>{
     moon(){ noise(.3,900,180,.35,1.2); tone(130,45,.35,'sine',.45) },
     hit(){ noise(1.0,2400,70,.6,.7); tone(240,40,.8,'sawtooth',.16); tone(95,28,.8,'sine',.55) },
     selfhit(){ this.hit(); tone(185,175,.14,'square',.1,.08); tone(140,132,.22,'square',.1,.24) },
-    target(){ noise(.5,3000,400,.35,1); tone(880,1320,.12,'triangle',.18); tone(1320,1760,.18,'triangle',.14,.08) },
+    /* each further target in the same level rings a step higher */
+    target(){ const now=ac?ac.currentTime:0; if(now-comboT>12) combo=0; comboT=now; const k=Math.pow(2,[0,2,4,7,9,12,14,16][Math.min(combo++,7)]/12);
+      noise(.5,3000,400,.3,1); tone(880*k,1320*k,.1,'triangle',.15); ping(1320*k,.8,.12,.07,.5); ping(1980*k,.6,.05,.12,.5) },
     miss(){ tone(520,240,.28,'triangle',.12) },
     turn(){ tone(660,660,.09,'triangle',.11); tone(990,990,.16,'triangle',.11,.09) },
     win(){ [523,659,784,1047].forEach((f,i)=>tone(f,f,.3,'triangle',.18,i*.12)) },
-    star(i){ tone(784+i*196,784+i*196,.22,'triangle',.18) },
+    /* stars on the result screen: rising chimes with a sparkle, the third one rings out with a chord */
+    star(i){ const f=[1047,1319,1568][i]||1568; ping(f,1.1,.17,0,.55); noise(.25,7000,11000,.07,3);
+      if(i===2){ ping(523,1.6,.08,.05,.6); ping(784,1.6,.07,.05,.6); noise(.9,9000,4000,.05,2,.05) } },
     buy(){ [880,1175,1568].forEach((f,i)=>tone(f,f,.14,'triangle',.14,i*.07)) },
     portal(){ tone(500,1400,.25,'sine',.14); noise(.25,3000,800,.12,3) },
     swallow(){ tone(220,30,.7,'sine',.5); noise(.6,600,60,.35,1) },
@@ -5659,6 +5689,7 @@ function startTurn(){
   Sfx.turn(); renderWeapons();
 }
 function startDuel(){
+  Sfx.start();
   mode='duel'; newDuelMap();
   starter=nextStarter; nextStarter=otherOf(starter); // the rematch is opened by the other player
   roundShot=0; round=1; tiebreak=false; tbMarks=[];
@@ -5692,6 +5723,7 @@ function coverFor(o){
 }
 function coverReady(){ show(null); startTurn() }
 function startLevel(i){
+  Sfx.start();
   if(SERVER_ECON&&!econReady()&&campDiff>1&&!dailyMode&&!ugPlay&&!window.__GD_TEST__){ toast((EN?`${DIFFS[campDiff].name} needs a connection. Offline, the Cadet rank is available.`:`${DIFFS[campDiff].name} braucht eine Verbindung. Offline geht der Rang Kadett.`)); return }
   mode='campaign'; levelIdx=i; shotCount=0; levelSpecials=0; turn=0; newLevelMap();
   levelDiff=campDiff; if(ugPlay){} else if(dailyMode){ if(SERVER_ECON&&econReady()) rpc(dailyKind==='wboss'?'gd_wboss_start':'gd_daily_start').catch(()=>{}) } else if(SERVER_ECON&&campDiff>1&&econReady()) lvlStartP.set(curGalaxy().id+':'+i+':'+campDiff,rpc('gd_level_start',{p_gal:curGalaxy().id,p_level:i,p_diff:campDiff}).catch(()=>null));
@@ -7165,7 +7197,7 @@ function levelCleared(){ if(tut){ save(TUT_KEY,tut.lv===1?2:Math.max(1,load(TUT_
   $('retry').hidden=st===3;
   { const gl=clearGoalLine(g); $('clearGoal').hidden=!gl; $('clearGoal').innerHTML=gl }
   show('clear');
-  [0,1,2].slice(0,st).forEach(i=>setTimeout(()=>Sfx.star(i),150+i*180));
+  Sfx.clear(st); [0,1,2].slice(0,st).forEach(i=>setTimeout(()=>{ Sfx.star(i); vibrate(i===2?40:20) },420+i*260));
 }
 
 /* the first gifts of the campaign (server: Nova-Nebel level 3 → a trail, level 8 → a crate) */
